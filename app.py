@@ -17,7 +17,18 @@ from custom_evaluator import get_custom_evaluator
 
 # Import new features
 from prompt_optimizer import get_prompt_optimizer, PromptOptimizer
-from memory_integration import get_memory_manager, RAGMemoryManager
+try:
+    from memory_integration import get_memory_manager, RAGMemoryManager
+    MEMORY_AVAILABLE = True
+except ImportError as e:
+    print(f"Memory integration not available: {e}")
+    MEMORY_AVAILABLE = False
+    # Create dummy functions
+    def get_memory_manager(*args, **kwargs):
+        return None
+    class RAGMemoryManager:
+        pass
+
 from token_counter import get_token_counter, format_token_count, estimate_cost
 from mcp_client import get_mcp_client, process_query_with_agentic_rag, run_async_in_streamlit, check_mcp_server_health
 from feedback_system import get_feedback_system

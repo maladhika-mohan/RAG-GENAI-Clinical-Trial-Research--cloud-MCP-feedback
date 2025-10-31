@@ -9,15 +9,19 @@ from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime, timedelta
 import streamlit as st
 
-# LangChain imports
-from langchain.memory import (
-    ConversationBufferWindowMemory,
-    ConversationSummaryMemory,
-    ConversationBufferMemory
-)
-from langchain.schema import BaseMessage, HumanMessage, AIMessage
-from langchain_community.chat_message_histories import ChatMessageHistory
-from langchain_core.messages import BaseMessage as CoreBaseMessage
+# LangChain imports - Cloud compatible version
+try:
+    from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
+    from langchain_core.messages import BaseMessage as CoreBaseMessage
+except ImportError:
+    # Minimal fallback if LangChain not available
+    BaseMessage = object
+    HumanMessage = object
+    AIMessage = object
+    CoreBaseMessage = object
+
+# We use simple memory implementation for cloud compatibility
+USE_SIMPLE_MEMORY = True
 
 # For LLM integration
 import google.generativeai as genai
@@ -179,6 +183,28 @@ class DocumentMemory:
         return relevant_interactions
 
 
+class SimpleConversationMemory:
+    """Simple conversation memory implementation"""
+    
+    def __init__(self, k: int = 10):
+        self.k = k
+        self.messages: List[Dict[str, str]] = []
+    
+    def add_message(self, role: str, content: str):
+        """Add a message to memory"""
+        self.messages.append({"role": role, "content": content})
+        if len(self.messages) > self.k * 2:  # k pairs of messages
+            self.messages = self.messages[-self.k * 2:]
+    
+    def get_messages(self) -> List[Dict[str, str]]:
+        """Get all messages"""
+        return self.messages
+    
+    def clear(self):
+        """Clear all messages"""
+        self.messages = []
+
+
 class RAGMemoryManager:
     """Comprehensive memory management for RAG applications"""
     
@@ -199,31 +225,16 @@ class RAGMemoryManager:
 
         try:
             self.llm = GeminiLLMWrapper(api_key=api_key, model_name=model_name)
-
-            # Initialize different memory types
-            self.conversation_buffer = ConversationBufferWindowMemory(
-                k=10,  # Keep last 10 interactions
-                return_messages=True,
-                memory_key="chat_history"
-            )
-
-            self.conversation_summary = ConversationSummaryMemory(
-                llm=self.llm,
-                return_messages=True,
-                memory_key="chat_summary"
-            )
-
+            
+            # Use simple memory implementation for cloud compatibility
+            self.conversation_buffer = SimpleConversationMemory(k=10)
+            self.conversation_summary = None  # Simplified for cloud deployment
             self.memory_enabled = True
 
         except Exception as e:
-            print(f"Warning: Could not initialize LangChain memory: {e}")
+            print(f"Warning: Could not initialize memory: {e}")
             print("Falling back to basic memory functionality")
-            # Initialize basic buffer memory without summary
-            self.conversation_buffer = ConversationBufferWindowMemory(
-                k=10,
-                return_messages=True,
-                memory_key="chat_history"
-            )
+            self.conversation_buffer = SimpleConversationMemory(k=10)
             self.conversation_summary = None
 
         self.document_memory = DocumentMemory()
@@ -240,24 +251,11 @@ class RAGMemoryManager:
             session_id: Unique session identifier
         """
         session_data = {
-            'buffer_memory': ConversationBufferWindowMemory(
-                k=10, return_messages=True, memory_key="chat_history"
-            ),
+            'buffer_memory': SimpleConversationMemory(k=10),
             'created_at': datetime.now().isoformat(),
-            'last_accessed': datetime.now().isoformat()
+            'last_accessed': datetime.now().isoformat(),
+            'summary_memory': None  # Simplified for cloud
         }
-
-        # Only add summary memory if LLM is available
-        if self.llm and self.memory_enabled:
-            try:
-                session_data['summary_memory'] = ConversationSummaryMemory(
-                    llm=self.llm, return_messages=True, memory_key="chat_summary"
-                )
-            except Exception as e:
-                print(f"Warning: Could not create summary memory for session: {e}")
-                session_data['summary_memory'] = None
-        else:
-            session_data['summary_memory'] = None
 
         self.session_memories[session_id] = session_data
         self.current_session_id = session_id
@@ -290,35 +288,13 @@ class RAGMemoryManager:
         # Add to current session buffer memory
         if self.current_session_id and self.current_session_id in self.session_memories:
             session_memory = self.session_memories[self.current_session_id]
-            session_memory['buffer_memory'].save_context(
-                {"input": human_input},
-                {"output": ai_response}
-            )
-            # Only save to summary memory if it exists
-            if session_memory.get('summary_memory'):
-                try:
-                    session_memory['summary_memory'].save_context(
-                        {"input": human_input},
-                        {"output": ai_response}
-                    )
-                except Exception as e:
-                    print(f"Warning: Could not save to summary memory: {e}")
+            session_memory['buffer_memory'].add_message("human", human_input)
+            session_memory['buffer_memory'].add_message("ai", ai_response)
 
         # Add to global memory
         if self.conversation_buffer:
-            self.conversation_buffer.save_context(
-                {"input": human_input},
-                {"output": ai_response}
-            )
-
-        if self.conversation_summary:
-            try:
-                self.conversation_summary.save_context(
-                    {"input": human_input},
-                    {"output": ai_response}
-                )
-            except Exception as e:
-                print(f"Warning: Could not save to global summary memory: {e}")
+            self.conversation_buffer.add_message("human", human_input)
+            self.conversation_buffer.add_message("ai", ai_response)
         
         # Add to document-specific memory
         if document_ids:
@@ -357,20 +333,10 @@ class RAGMemoryManager:
             # Get buffer history
             if session_memory.get('buffer_memory'):
                 try:
-                    buffer_vars = session_memory['buffer_memory'].load_memory_variables({})
-                    if 'chat_history' in buffer_vars:
-                        history['buffer_history'] = buffer_vars['chat_history'][-max_interactions:]
+                    messages = session_memory['buffer_memory'].get_messages()
+                    history['buffer_history'] = messages[-max_interactions * 2:] if messages else []
                 except Exception as e:
                     print(f"Warning: Could not load buffer memory: {e}")
-
-            # Get summary if available
-            if session_memory.get('summary_memory'):
-                try:
-                    summary_vars = session_memory['summary_memory'].load_memory_variables({})
-                    if 'chat_summary' in summary_vars:
-                        history['summary'] = summary_vars['chat_summary']
-                except Exception as e:
-                    print(f"Warning: Could not load summary memory: {e}")
         
         # Get document-specific history
         if document_ids:
@@ -467,15 +433,15 @@ class RAGMemoryManager:
 
             if session_memory.get('buffer_memory'):
                 try:
-                    buffer_vars = session_memory['buffer_memory'].load_memory_variables({})
+                    messages = session_memory['buffer_memory'].get_messages()
 
-                    if 'chat_history' in buffer_vars and buffer_vars['chat_history']:
+                    if messages:
                         context_parts.append("Recent conversation:")
-
-                        for message in buffer_vars['chat_history'][-3:]:  # Last 3 interactions
-                            if hasattr(message, 'content'):
-                                role = "Human" if isinstance(message, HumanMessage) else "Assistant"
-                                context_parts.append(f"{role}: {message.content}")
+                        # Get last 6 messages (3 pairs)
+                        for msg in messages[-6:]:
+                            role = msg.get('role', 'unknown').capitalize()
+                            content = msg.get('content', '')
+                            context_parts.append(f"{role}: {content}")
                 except Exception as e:
                     print(f"Warning: Could not load buffer history for context: {e}")
 
@@ -485,7 +451,7 @@ class RAGMemoryManager:
 
             if session_memory.get('summary_memory'):
                 try:
-                    summary_vars = session_memory['summary_memory'].load_memory_variables({})
+                    # Summary memory disabled for cloud
 
                     if 'chat_summary' in summary_vars and summary_vars['chat_summary']:
                         context_parts.append(f"Conversation summary: {summary_vars['chat_summary']}")
@@ -558,20 +524,10 @@ class RAGMemoryManager:
         session = self.session_memories[session_id]
         
         # Extract messages from buffer memory
-        buffer_vars = session['buffer_memory'].load_memory_variables({})
-        messages = []
+        messages = session['buffer_memory'].get_messages()
         
-        if 'chat_history' in buffer_vars:
-            for msg in buffer_vars['chat_history']:
-                if hasattr(msg, 'content'):
-                    messages.append({
-                        'type': 'human' if isinstance(msg, HumanMessage) else 'ai',
-                        'content': msg.content
-                    })
-        
-        # Get summary
-        summary_vars = session['summary_memory'].load_memory_variables({})
-        summary = summary_vars.get('chat_summary', '')
+        # Summary memory disabled for cloud
+        summary = ''
         
         return {
             'session_id': session_id,
@@ -635,8 +591,8 @@ class RAGMemoryManager:
 
             if session.get('buffer_memory'):
                 try:
-                    buffer_vars = session['buffer_memory'].load_memory_variables({})
-                    stats['current_session_messages'] = len(buffer_vars.get('chat_history', []))
+                    messages = session['buffer_memory'].get_messages()
+                    stats['current_session_messages'] = len(messages) // 2  # Divide by 2 for pairs
                 except Exception as e:
                     print(f"Warning: Could not get session message count: {e}")
                     stats['current_session_messages'] = 0
@@ -662,3 +618,7 @@ def get_memory_manager(api_key: str, model_name: str = "gemini-2.0-flash-lite") 
         RAGMemoryManager: Cached memory manager instance
     """
     return RAGMemoryManager(api_key, model_name)
+
+
+
+

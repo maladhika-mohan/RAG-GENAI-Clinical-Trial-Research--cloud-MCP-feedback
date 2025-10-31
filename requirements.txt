@@ -13,7 +13,7 @@ scikit-learn>=1.3.0
 
 # New dependencies for Agentic RAG, Memory, and Token Optimization
 langchain>=0.1.0
-langchain-community>=0.0.10
+langchain-community>=0.0.20
 langchain-core>=0.1.0
 
 # MCP (Model Context Protocol) dependencies for Agentic RAG
